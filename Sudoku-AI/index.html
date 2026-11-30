@@ -38,7 +38,7 @@
       <ol class="steps" id="steps" aria-label="Flusso di lavoro">
         <li class="step is-active" data-step="1">
           <span class="step-number">1</span>
-          <div><strong>Acquisisci</strong><small>Foto o file</small></div>
+          <div><strong>Scegli</strong><small>Foto o esempio</small></div>
         </li>
         <li class="step" data-step="2">
           <span class="step-number">2</span>
@@ -46,17 +46,18 @@
         </li>
         <li class="step" data-step="3">
           <span class="step-number">3</span>
-          <div><strong>Verifica</strong><small>Correggi la griglia</small></div>
-        </li>
-        <li class="step" data-step="4">
-          <span class="step-number">4</span>
-          <div><strong>Risolvi</strong><small>Mosse spiegate</small></div>
+          <div><strong>Risolvi</strong><small>Griglia e tutor</small></div>
         </li>
       </ol>
 
       <div class="top-actions">
         <button type="button" class="mode-pill" id="mode-pill" title="Stato della connessione Gemini">
           <span class="dot"></span><span id="mode-label">Verifica API…</span>
+        </button>
+        <button type="button" class="icon-btn" id="btn-history" aria-label="Apri lo storico" title="Storico dei Sudoku completati">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/>
+          </svg>
         </button>
         <button type="button" class="icon-btn" id="btn-settings" aria-label="Apri le impostazioni" title="Impostazioni">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -67,7 +68,46 @@
       </div>
     </header>
 
-    <main class="layout">
+    <main class="layout" id="app-layout" data-step="1">
+      <section class="card recognize-card" id="recognize-card" hidden>
+        <div class="card-head">
+          <h2><span class="step-index">2</span> Riconoscimento con Gemini</h2>
+          <span class="badge badge--soft" id="recognize-badge">In attesa</span>
+        </div>
+
+        <div class="photo-preview" id="recognize-photo" hidden>
+          <img id="recognize-thumb" class="recognize-thumb" alt="Foto del Sudoku da riconoscere">
+          <div class="photo-meta">
+            <strong id="recognize-name">schema.jpg</strong>
+            <span id="recognize-state">Foto pronta</span>
+          </div>
+        </div>
+
+        <div class="ocr-progress" id="ocr-progress" hidden>
+          <div class="scan-line" aria-hidden="true"></div>
+          <div class="ocr-copy">
+            <strong>Gemini sta leggendo la griglia…</strong>
+            <span><span id="ocr-elapsed">0</span> s</span>
+          </div>
+          <div class="progress"><div class="progress-bar" id="ocr-bar"></div></div>
+        </div>
+
+        <div class="inline-error" id="ocr-error" hidden role="alert">
+          <strong id="ocr-error-title">Riconoscimento non riuscito</strong>
+          <p id="ocr-error-text"></p>
+          <div class="inline-error-actions">
+            <button type="button" class="btn btn--small btn--primary" id="btn-ocr-retry">Riprova</button>
+            <button type="button" class="btn btn--small" id="btn-ocr-adjust">Regola foto</button>
+            <button type="button" class="btn btn--small btn--ghost" id="btn-ocr-manual">Inserisci a mano</button>
+            <button type="button" class="btn btn--small btn--ghost" id="btn-ocr-back">Torna all'inizio</button>
+          </div>
+        </div>
+
+        <p class="mini-note">
+          La foto ritagliata viene inviata solo a Gemini per leggere i numeri. La chiave resta sul server.
+        </p>
+      </section>
+
       <section class="card board-card" aria-labelledby="board-title">
         <div class="board-head">
           <div>
@@ -98,7 +138,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 18h6M10 21h4M12 3a6.3 6.3 0 0 0-3.6 11.4c.6.5.9 1.2.9 2V18h5.4v-1.6c0-.8.3-1.5.9-2A6.3 6.3 0 0 0 12 3z"/>
             </svg>
-            Suggerisci mossa
+            <span id="hint-button-label">Suggerisci mossa</span>
           </button>
           <button type="button" class="btn btn--accent" id="btn-solve">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -118,24 +158,22 @@
                 <path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/>
               </svg>
             </button>
+            <button type="button" class="btn btn--ghost btn--icon" id="btn-overlay" title="Mostra i numeri sulla foto" aria-label="Apri overlay sulla foto">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M8 5v14"/>
+              </svg>
+            </button>
+            <button type="button" class="btn btn--ghost btn--small" id="btn-new-game">Nuovo schema</button>
           </div>
         </div>
 
-        <div class="hint-level">
-          <span class="hint-level-label">Aiuto graduale</span>
-          <div class="segmented" id="hint-level" role="group" aria-label="Livello di aiuto">
-            <button type="button" data-level="1">1 · Blocco</button>
-            <button type="button" data-level="2">2 · Cella</button>
-            <button type="button" data-level="3" class="is-active">3 · Numero</button>
-          </div>
-        </div>
       </section>
 
       <aside class="sidebar">
         <section class="card capture-card" id="capture-card">
           <div class="card-head">
-            <h2><span class="step-index">1</span> Acquisisci lo schema</h2>
-            <span class="badge badge--soft" id="capture-badge">Foto</span>
+            <h2><span class="step-index">1</span> Scegli lo schema</h2>
+            <span class="badge badge--soft" id="capture-badge">Fase 1</span>
           </div>
 
           <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Carica o scatta la foto del Sudoku">
@@ -156,42 +194,20 @@
             <input type="file" id="file-input" accept="image/*" hidden>
           </div>
 
-          <div class="photo-preview" id="photo-preview" hidden>
-            <button type="button" class="photo-thumb" id="photo-thumb-btn" aria-label="Apri l'overlay sulla foto">
-              <img id="photo-thumb" alt="Anteprima della foto del Sudoku">
-              <span class="photo-thumb-hint">Apri overlay</span>
-            </button>
+          <div class="photo-preview" id="photo-ready" hidden>
             <div class="photo-meta">
-              <strong id="photo-name">schema.jpg</strong>
-              <span id="photo-state">Foto pronta</span>
+              <strong id="photo-ready-name">schema.jpg</strong>
+              <span>Foto caricata · regola gli angoli se serve</span>
               <div class="photo-actions">
-                <button type="button" class="btn btn--small" id="btn-reocr">Riconosci di nuovo</button>
-                <button type="button" class="btn btn--small btn--ghost" id="btn-change-photo">Sostituisci</button>
-                <button type="button" class="btn btn--small btn--ghost" id="btn-overlay">Overlay</button>
+                <button type="button" class="btn btn--small btn--primary" id="btn-prepare-open">Regola la foto</button>
+                <button type="button" class="btn btn--small" id="btn-recognize">Riconosci</button>
+                <button type="button" class="btn btn--small btn--ghost" id="btn-change-photo">Cambia foto</button>
               </div>
             </div>
           </div>
 
-          <div class="ocr-progress" id="ocr-progress" hidden>
-            <div class="scan-line" aria-hidden="true"></div>
-            <div class="ocr-copy">
-              <strong>Gemini sta leggendo la griglia…</strong>
-              <span><span id="ocr-elapsed">0</span> s</span>
-            </div>
-            <div class="progress"><div class="progress-bar" id="ocr-bar"></div></div>
-          </div>
-
-          <div class="inline-error" id="ocr-error" hidden role="alert">
-            <strong id="ocr-error-title">Riconoscimento non riuscito</strong>
-            <p id="ocr-error-text"></p>
-            <div class="inline-error-actions">
-              <button type="button" class="btn btn--small btn--primary" id="btn-ocr-retry">Riprova</button>
-              <button type="button" class="btn btn--small btn--ghost" id="btn-ocr-manual">Inserisci a mano</button>
-            </div>
-          </div>
-
           <div class="samples">
-            <span>Prova un esempio:</span>
+            <span>Oppure carica un esempio:</span>
             <div class="chips" id="samples">
               <button type="button" class="chip" data-sample="facile">Facile</button>
               <button type="button" class="chip" data-sample="medio">Medio</button>
@@ -273,6 +289,18 @@
               <button type="button" class="btn btn--small btn--ghost" id="btn-next-level" hidden>Svela il numero</button>
             </div>
           </div>
+
+          <div class="wrong-number" id="wrong-number" hidden aria-live="polite">
+            <div class="wrong-number-head">
+              <span class="badge badge--danger" id="wrong-number-coord"></span>
+              <strong>Numero non valido qui</strong>
+            </div>
+            <p class="wrong-number-text" id="wrong-number-text"></p>
+            <div class="candidate-row" id="wrong-number-row" hidden>
+              <span>Possibili:</span>
+              <div class="chips" id="wrong-number-chips"></div>
+            </div>
+          </div>
         </section>
 
         <section class="card tips-card">
@@ -287,15 +315,11 @@
             </li>
             <li>
               <span>2</span>
-              <div><strong>Verifica umana</strong><p>Correggi le celle incerte: l'app segnala i conflitti in tempo reale.</p></div>
+              <div><strong>Riconoscimento guidato</strong><p>Regoli gli angoli della foto; Gemini restituisce una matrice 9×9.</p></div>
             </li>
             <li>
               <span>3</span>
               <div><strong>Solutore ibrido</strong><p>Il motore locale sceglie la mossa certa, Gemini la spiega in italiano.</p></div>
-            </li>
-            <li>
-              <span>4</span>
-              <div><strong>Tutor e overlay</strong><p>Voce, aiuto graduale in 3 livelli e numeri disegnati sulla foto.</p></div>
             </li>
           </ol>
         </section>
@@ -359,6 +383,65 @@
         <button type="button" class="btn btn--ghost" id="btn-overlay-edit">Regola angoli</button>
         <button type="button" class="btn btn--ghost" id="btn-overlay-reset">Angoli automatici</button>
         <button type="button" class="btn btn--primary" id="btn-overlay-close">Chiudi</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- Preparazione della foto: ritaglio prospettico prima dell'OCR -->
+  <dialog class="modal modal--wide" id="prepare-dialog">
+    <div class="modal-body">
+      <header class="modal-head">
+        <div>
+          <h2>Regola la foto</h2>
+          <p>Trascina i quattro angoli sui bordi della griglia, poi conferma per ritagliarla.</p>
+        </div>
+        <button type="button" class="icon-btn" data-close-dialog="prepare-dialog" aria-label="Chiudi">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+      <div class="overlay-stage">
+        <canvas id="prepare-canvas" aria-label="Anteprima della foto con gli angoli regolabili"></canvas>
+      </div>
+      <p class="overlay-note">Il ritaglio corregge anche la prospettiva: la griglia inviata a Gemini sarà dritta.</p>
+      <footer class="modal-actions">
+        <button type="button" class="btn btn--ghost" id="btn-prepare-reset">Angoli automatici</button>
+        <button type="button" class="btn btn--ghost" data-close-dialog="prepare-dialog">Annulla</button>
+        <button type="button" class="btn btn--primary" id="btn-prepare-confirm">Conferma e riconosci</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- Storico delle partite completate -->
+  <dialog class="modal modal--wide" id="history-dialog">
+    <div class="modal-body">
+      <header class="modal-head">
+        <div>
+          <h2>Storico Sudoku</h2>
+          <p>Le partite completate, con errori, aiuti e tempo impiegato. Solo lettura.</p>
+        </div>
+        <button type="button" class="icon-btn" data-close-dialog="history-dialog" aria-label="Chiudi lo storico">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+
+      <div class="history-summary" id="history-summary"></div>
+
+      <div class="history-layout">
+        <div class="history-list" id="history-list" role="list" aria-label="Sudoku completati"></div>
+        <div class="history-detail" id="history-detail" hidden>
+          <div class="history-detail-head">
+            <strong id="history-detail-title"></strong>
+            <span id="history-detail-date"></span>
+          </div>
+          <div class="history-stats" id="history-stats"></div>
+          <div class="history-grid" id="history-grid" role="grid" aria-label="Griglia completata, sola lettura"></div>
+          <p class="overlay-note">Le griglie salvate sono in sola lettura: non possono essere modificate.</p>
+        </div>
+      </div>
+
+      <footer class="modal-actions">
+        <button type="button" class="btn btn--ghost btn--danger" id="btn-history-clear">Cancella storico</button>
+        <button type="button" class="btn btn--primary" id="btn-history-close">Chiudi</button>
       </footer>
     </div>
   </dialog>

@@ -83,6 +83,72 @@ export function applyHomography(homography, u, v) {
   };
 }
 
+/**
+ * Ritaglia la foto seguendo i quattro angoli e corregge la prospettiva.
+ * Restituisce un data URL JPEG quadrato, pronto per l'OCR di Gemini.
+ */
+export async function rectifyPhoto(dataUrl, corners, size = 1280) {
+  const image = await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Impossibile leggere la foto da ritagliare.'));
+    img.src = dataUrl;
+  });
+
+  const maxSourceSide = 1800;
+  const scale = Math.min(1, maxSourceSide / Math.max(image.naturalWidth, image.naturalHeight));
+  const sourceCanvas = document.createElement('canvas');
+  sourceCanvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  sourceCanvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const sourceContext = sourceCanvas.getContext('2d', { willReadFrequently: true });
+  sourceContext.drawImage(image, 0, 0, sourceCanvas.width, sourceCanvas.height);
+  const source = sourceContext.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height).data;
+
+  const homography = computeHomography(corners);
+  if (!homography) throw new Error('Gli angoli della griglia non sono validi.');
+
+  const output = document.createElement('canvas');
+  output.width = size;
+  output.height = size;
+  const outputContext = output.getContext('2d');
+  const destination = outputContext.createImageData(size, size);
+  const width = sourceCanvas.width;
+  const height = sourceCanvas.height;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = (x + 0.5) / size;
+      const point = applyHomography(homography, u, v);
+      if (!point) continue;
+
+      const sx = Math.max(0, Math.min(width - 1, point.x * width - 0.5));
+      const sy = Math.max(0, Math.min(height - 1, point.y * height - 0.5));
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      const x1 = Math.min(width - 1, x0 + 1);
+      const y1 = Math.min(height - 1, y0 + 1);
+      const dx = sx - x0;
+      const dy = sy - y0;
+
+      const i00 = (y0 * width + x0) * 4;
+      const i10 = (y0 * width + x1) * 4;
+      const i01 = (y1 * width + x0) * 4;
+      const i11 = (y1 * width + x1) * 4;
+      const target = (y * size + x) * 4;
+
+      for (let channel = 0; channel < 4; channel += 1) {
+        const top = source[i00 + channel] * (1 - dx) + source[i10 + channel] * dx;
+        const bottom = source[i01 + channel] * (1 - dx) + source[i11 + channel] * dx;
+        destination.data[target + channel] = Math.round(top * (1 - dy) + bottom * dy);
+      }
+    }
+  }
+
+  outputContext.putImageData(destination, 0, 0);
+  return output.toDataURL('image/jpeg', 0.92);
+}
+
 function distance(p1, p2) {
   return Math.hypot(p1.x - p2.x, p1.y - p2.y);
 }

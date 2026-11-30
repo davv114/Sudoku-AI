@@ -68,6 +68,7 @@ load_dotenv(ROOT / ".env")
 API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 DEFAULT_PORT = int(os.environ.get("PORT", "8765"))
+LISTEN_HOST = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
 
 # Google ritira periodicamente i modelli: se il modello richiesto risponde
 # 404 (ritirato) o 503 (sovraccarico) il proxy prova automaticamente i
@@ -374,7 +375,7 @@ class SudokuVisionHandler(SimpleHTTPRequestHandler):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Server locale per AI Sudoku Vision & Tutor")
-    parser.add_argument("--host", default="127.0.0.1", help="Indirizzo di ascolto (default: 127.0.0.1)")
+    parser.add_argument("--host", default=LISTEN_HOST, help=f"Indirizzo di ascolto (default: {LISTEN_HOST})")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Porta (default: {DEFAULT_PORT})")
     parser.add_argument("--no-browser", action="store_true", help="Non aprire automaticamente il browser")
     return parser.parse_args()

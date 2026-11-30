@@ -1,9 +1,9 @@
 /**
  * Sudoku Vision · controller dell'applicazione
  * ------------------------------------------------------------------
- * Flusso: foto -> OCR Gemini -> verifica manuale -> suggerimento
- * spiegato oppure soluzione completa. Il motore locale resta sempre
- * la fonte di verità per le mosse; Gemini aggiunge la spiegazione.
+ * Flusso: scelta (foto con ritaglio o esempio) -> OCR Gemini -> griglia
+ * con suggerimenti spiegati o soluzione completa. Il motore locale resta
+ * sempre la fonte di verità; Gemini aggiunge le spiegazioni.
  */
 
 import {
@@ -28,10 +28,11 @@ import {
 } from './gemini.js';
 import { CameraController, fileToDataUrl } from './camera.js';
 import { SpeechEngine } from './speech.js';
-import { PhotoOverlay, DEFAULT_CORNERS } from './overlay.js';
+import { PhotoOverlay, DEFAULT_CORNERS, rectifyPhoto } from './overlay.js';
 
 const SETTINGS_KEY = 'sudoku-vision:settings:v1';
 const STATE_KEY = 'sudoku-vision:state:v1';
+const HISTORY_KEY = 'sudoku-vision:history:v1';
 const CELL_COUNT = 81;
 
 const $ = (id) => document.getElementById(id);
@@ -40,6 +41,18 @@ const els = {
   modePill: $('mode-pill'),
   modeLabel: $('mode-label'),
   settingsButton: $('btn-settings'),
+  historyButton: $('btn-history'),
+  historyDialog: $('history-dialog'),
+  historySummary: $('history-summary'),
+  historyList: $('history-list'),
+  historyDetail: $('history-detail'),
+  historyDetailTitle: $('history-detail-title'),
+  historyDetailDate: $('history-detail-date'),
+  historyStats: $('history-stats'),
+  historyGrid: $('history-grid'),
+  historyClear: $('btn-history-clear'),
+  historyClose: $('btn-history-close'),
+  layout: $('app-layout'),
   steps: $('steps'),
   grid: $('grid'),
   gridScan: $('grid-scan'),
@@ -48,22 +61,31 @@ const els = {
   sourceBadge: $('source-badge'),
   conflictBadge: $('conflict-badge'),
   hintButton: $('btn-hint'),
+  hintButtonLabel: $('hint-button-label'),
   solveButton: $('btn-solve'),
   undoButton: $('btn-undo'),
   clearButton: $('btn-clear'),
-  hintLevel: $('hint-level'),
+  overlayButton: $('btn-overlay'),
+  newGameButton: $('btn-new-game'),
   dropzone: $('dropzone'),
   fileInput: $('file-input'),
   cameraButton: $('btn-camera'),
   fileButton: $('btn-file'),
-  photoPreview: $('photo-preview'),
-  photoThumbButton: $('photo-thumb-btn'),
-  photoThumb: $('photo-thumb'),
-  photoName: $('photo-name'),
-  photoState: $('photo-state'),
-  reocrButton: $('btn-reocr'),
+  photoReady: $('photo-ready'),
+  photoReadyName: $('photo-ready-name'),
+  prepareOpenButton: $('btn-prepare-open'),
+  recognizeButton: $('btn-recognize'),
   changePhotoButton: $('btn-change-photo'),
-  overlayButton: $('btn-overlay'),
+  prepareDialog: $('prepare-dialog'),
+  prepareCanvas: $('prepare-canvas'),
+  prepareReset: $('btn-prepare-reset'),
+  prepareConfirm: $('btn-prepare-confirm'),
+  recognizeCard: $('recognize-card'),
+  recognizePhoto: $('recognize-photo'),
+  recognizeThumb: $('recognize-thumb'),
+  recognizeName: $('recognize-name'),
+  recognizeState: $('recognize-state'),
+  recognizeBadge: $('recognize-badge'),
   ocrProgress: $('ocr-progress'),
   ocrElapsed: $('ocr-elapsed'),
   ocrBar: $('ocr-bar'),
@@ -71,7 +93,9 @@ const els = {
   ocrErrorTitle: $('ocr-error-title'),
   ocrErrorText: $('ocr-error-text'),
   ocrRetryButton: $('btn-ocr-retry'),
+  ocrAdjustButton: $('btn-ocr-adjust'),
   ocrManualButton: $('btn-ocr-manual'),
+  ocrBackButton: $('btn-ocr-back'),
   samples: $('samples'),
   avatar: $('avatar'),
   tutorTitle: $('tutor-title'),
@@ -83,6 +107,11 @@ const els = {
   hintExplanation: $('hint-explanation'),
   candidateRow: $('candidate-row'),
   candidateChips: $('candidate-chips'),
+  wrongNumber: $('wrong-number'),
+  wrongNumberCoord: $('wrong-number-coord'),
+  wrongNumberText: $('wrong-number-text'),
+  wrongNumberRow: $('wrong-number-row'),
+  wrongNumberChips: $('wrong-number-chips'),
   speakButton: $('btn-speak'),
   nextLevelButton: $('btn-next-level'),
   cameraDialog: $('camera-dialog'),
@@ -121,8 +150,10 @@ const state = {
   ai: new Set(),
   uncertain: new Set(),
   conflicts: new Set(),
+  wrongIndex: null,
+  silentWrong: new Set(),
+  solution: null,
   hint: null,
-  hintLevel: 3,
   history: [],
   photo: null,
   source: '',
@@ -130,6 +161,7 @@ const state = {
   ocrRunning: false,
   solving: false,
   toldLocal: false,
+  session: { startedAt: null, errors: 0, hints: 0, archived: false },
 };
 
 let settings = {
@@ -147,8 +179,10 @@ const gemini = new GeminiClient();
 const speech = new SpeechEngine();
 const camera = new CameraController(els.cameraVideo);
 let overlay = null;
+let prepareOverlay = null;
 let ocrTimer = null;
 let ocrHideTimer = null;
+let selectedHistoryId = null;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -197,6 +231,9 @@ function saveState() {
         givens: [...state.givens],
         ai: [...state.ai],
         source: state.source,
+        solution: state.solution,
+        silentWrong: [...state.silentWrong],
+        session: state.session,
       }),
     );
   } catch {
@@ -223,10 +260,267 @@ function restoreState() {
       if (value && !state.givens.has(index) && !state.ai.has(index)) state.givens.add(index);
     });
     state.source = typeof data.source === 'string' ? data.source : 'Griglia salvata';
+    const savedSolution = Array.isArray(data.solution) ? parseGrid(data.solution) : null;
+    state.solution = savedSolution?.some(Boolean) ? savedSolution : null;
+    state.silentWrong = new Set(
+      (Array.isArray(data.silentWrong) ? data.silentWrong : []).filter((i) => grid[i]),
+    );
+    if (!state.solution) state.solution = computeReferenceSolution();
+    const savedSession = data.session && typeof data.session === 'object' ? data.session : {};
+    state.session = {
+      startedAt: Number.isFinite(savedSession.startedAt) ? savedSession.startedAt : null,
+      errors: Number.isFinite(savedSession.errors) ? Math.max(0, savedSession.errors) : 0,
+      hints: Number.isFinite(savedSession.hints) ? Math.max(0, savedSession.hints) : 0,
+      archived: savedSession.archived === true,
+    };
     return true;
   } catch {
     return false;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Storico delle partite completate                                    */
+/* ------------------------------------------------------------------ */
+
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((record) => record && Array.isArray(record.grid) && record.grid.length === CELL_COUNT)
+      .map((record) => ({
+        id: String(record.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`),
+        grid: parseGrid(record.grid),
+        givens: (Array.isArray(record.givens) ? record.givens : []).filter(
+          (i) => Number.isInteger(i) && i >= 0 && i < CELL_COUNT,
+        ),
+        ai: (Array.isArray(record.ai) ? record.ai : []).filter(
+          (i) => Number.isInteger(i) && i >= 0 && i < CELL_COUNT,
+        ),
+        source: typeof record.source === 'string' && record.source ? record.source : 'Manuale',
+        errors: Number.isFinite(record.errors) ? Math.max(0, record.errors) : 0,
+        hints: Number.isFinite(record.hints) ? Math.max(0, record.hints) : 0,
+        durationMs: Number.isFinite(record.durationMs) ? Math.max(0, record.durationMs) : 0,
+        completedAt: Number.isFinite(record.completedAt) ? record.completedAt : Date.now(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(records) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(records));
+    return true;
+  } catch {
+    toast('Impossibile salvare lo storico: spazio locale insufficiente.', 'error', 6000);
+    return false;
+  }
+}
+
+function countLabel(count, singular, plural) {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  if (minutes > 0) return `${minutes}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+function formatHistoryDate(timestamp) {
+  try {
+    return new Intl.DateTimeFormat('it-IT', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(timestamp));
+  } catch {
+    return new Date(timestamp).toLocaleString('it-IT');
+  }
+}
+
+function resetSession({ running = false } = {}) {
+  state.session = {
+    startedAt: running ? Date.now() : null,
+    errors: 0,
+    hints: 0,
+    archived: false,
+  };
+}
+
+function startSessionIfNeeded() {
+  if (!state.session.startedAt) state.session.startedAt = Date.now();
+}
+
+function bumpSessionError() {
+  if (state.session.archived) return;
+  state.session.errors += 1;
+}
+
+function bumpSessionHint() {
+  if (state.session.archived) return;
+  state.session.hints += 1;
+}
+
+function isWrongValue(index) {
+  if (!state.grid[index]) return false;
+  if (state.conflicts.has(index)) return true;
+  return Boolean(state.solution && state.grid[index] !== state.solution[index]);
+}
+
+function archiveCompleted() {
+  const validation = validateGrid(state.grid);
+  const complete = validation.ok && validation.filled === CELL_COUNT;
+
+  if (!complete) {
+    if (state.session.archived) state.session.archived = false;
+    return;
+  }
+  if (state.session.archived) return;
+  if (!state.session.startedAt) state.session.startedAt = Date.now();
+  if (state.solution && state.grid.some((value, index) => value !== state.solution[index])) return;
+
+  const record = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    grid: state.grid.slice(),
+    givens: [...state.givens],
+    ai: [...state.ai],
+    source: state.source || 'Manuale',
+    errors: state.session.errors,
+    hints: state.session.hints,
+    durationMs: Math.max(0, Date.now() - state.session.startedAt),
+    completedAt: Date.now(),
+  };
+
+  const history = loadHistory();
+  history.unshift(record);
+  if (!saveHistory(history.slice(0, 50))) return;
+
+  state.session.archived = true;
+  saveState();
+  toast('Sudoku completato e salvato nello storico.', 'success', 4200);
+}
+
+function resetHistoryConfirm() {
+  delete els.historyClear.dataset.confirming;
+  els.historyClear.textContent = 'Cancella storico';
+}
+
+function openHistory() {
+  resetHistoryConfirm();
+  renderHistory();
+  if (!els.historyDialog.open) els.historyDialog.showModal();
+}
+
+function renderHistory() {
+  const records = loadHistory();
+  const totalErrors = records.reduce((sum, record) => sum + record.errors, 0);
+  const totalHints = records.reduce((sum, record) => sum + record.hints, 0);
+  const totalTime = records.reduce((sum, record) => sum + record.durationMs, 0);
+
+  els.historySummary.textContent = records.length
+    ? `${records.length} Sudoku completati · ${totalErrors} errori · ${totalHints} aiuti · ${formatDuration(totalTime)} totali`
+    : 'Nessun Sudoku completato finora.';
+  els.historyClear.disabled = records.length === 0;
+  els.historyList.replaceChildren();
+
+  if (records.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = 'Completa un Sudoku per ritrovarlo qui con le sue statistiche.';
+    els.historyList.append(empty);
+    els.historyDetail.hidden = true;
+    return;
+  }
+
+  const selected = records.find((record) => record.id === selectedHistoryId) ?? records[0];
+  selectedHistoryId = selected.id;
+
+  for (const record of records) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'history-item';
+    button.setAttribute('role', 'listitem');
+    button.classList.toggle('is-selected', record.id === selected.id);
+
+    const title = document.createElement('strong');
+    title.textContent = record.source;
+    const meta = document.createElement('span');
+    meta.textContent =
+      `${formatHistoryDate(record.completedAt)} · ${record.errors} errori · ` +
+      `${record.hints} aiuti · ${formatDuration(record.durationMs)}`;
+    button.append(title, meta);
+    button.addEventListener('click', () => {
+      selectedHistoryId = record.id;
+      renderHistory();
+    });
+    els.historyList.append(button);
+  }
+
+  renderHistoryDetail(selected);
+}
+
+function renderHistoryDetail(record) {
+  els.historyDetail.hidden = false;
+  els.historyDetailTitle.textContent = record.source;
+  els.historyDetailDate.textContent = formatHistoryDate(record.completedAt);
+
+  els.historyStats.replaceChildren();
+  for (const stat of [
+    { label: 'Errori', value: String(record.errors) },
+    { label: 'Aiuti usati', value: String(record.hints) },
+    { label: 'Tempo', value: formatDuration(record.durationMs) },
+  ]) {
+    const box = document.createElement('div');
+    box.className = 'history-stat';
+    const value = document.createElement('strong');
+    value.textContent = stat.value;
+    const label = document.createElement('span');
+    label.textContent = stat.label;
+    box.append(value, label);
+    els.historyStats.append(box);
+  }
+
+  els.historyGrid.replaceChildren();
+  const givens = new Set(record.givens);
+  const ai = new Set(record.ai);
+  for (let index = 0; index < CELL_COUNT; index += 1) {
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    cell.setAttribute('role', 'gridcell');
+    const row = Math.floor(index / 9);
+    const col = index % 9;
+    if (col === 8) cell.classList.add('edge-right');
+    if (row === 8) cell.classList.add('edge-bottom');
+    if (col === 2 || col === 5) cell.classList.add('b-right');
+    if (row === 2 || row === 5) cell.classList.add('b-bottom');
+    if (givens.has(index)) cell.classList.add('is-given');
+    if (ai.has(index) && !givens.has(index)) cell.classList.add('is-ai');
+    cell.textContent = record.grid[index] ? String(record.grid[index]) : '';
+    cell.setAttribute('aria-label', `Riga ${row + 1}, colonna ${col + 1}: ${cell.textContent || 'vuota'}`);
+    els.historyGrid.append(cell);
+  }
+}
+
+function clearHistory() {
+  if (els.historyClear.dataset.confirming !== '1') {
+    els.historyClear.dataset.confirming = '1';
+    els.historyClear.textContent = 'Conferma cancellazione';
+    return;
+  }
+
+  try {
+    localStorage.removeItem(HISTORY_KEY);
+  } catch {
+    /* localStorage non disponibile */
+  }
+  selectedHistoryId = null;
+  resetHistoryConfirm();
+  renderHistory();
+  toast('Storico cancellato.', 'info', 3200);
 }
 
 /* ------------------------------------------------------------------ */
@@ -341,7 +635,9 @@ function renderCell(index) {
     Boolean(value) && !state.givens.has(index) && !state.ai.has(index),
   );
   input.classList.toggle('is-uncertain', state.uncertain.has(index));
+  input.classList.toggle('is-suspect', state.silentWrong.has(index));
   input.classList.toggle('is-conflict', state.conflicts.has(index));
+  input.classList.toggle('is-wrong', state.wrongIndex === index);
 
   input.classList.remove('hint-box', 'hint-target', 'hint-reveal');
   if (state.hint) {
@@ -359,6 +655,7 @@ function renderCell(index) {
     label += `, ${value}`;
     if (state.givens.has(index)) label += ' (indizio del puzzle)';
     if (state.ai.has(index)) label += ' (inserito dall\'AI)';
+    if (state.silentWrong.has(index)) label += ' (numero da verificare)';
   } else {
     label += ', vuota';
   }
@@ -412,6 +709,7 @@ function refreshControls() {
 }
 
 function refreshAll({ save = true } = {}) {
+  hideWrongNumber();
   renderAll();
   if (save) saveState();
 }
@@ -426,6 +724,8 @@ function snapshot() {
     givens: new Set(state.givens),
     ai: new Set(state.ai),
     source: state.source,
+    solution: state.solution ? state.solution.slice() : null,
+    silentWrong: new Set(state.silentWrong),
   };
 }
 
@@ -439,6 +739,8 @@ function restoreSnapshot(saved) {
   state.givens = new Set(saved.givens);
   state.ai = new Set(saved.ai);
   state.source = saved.source;
+  state.solution = saved.solution ? saved.solution.slice() : null;
+  state.silentWrong = new Set(saved.silentWrong ?? []);
   state.uncertain.clear();
   hideHint();
   refreshAll();
@@ -448,6 +750,7 @@ function restoreSnapshot(saved) {
 function setCellValue(index, value, { ai = false } = {}) {
   state.grid[index] = value;
   state.uncertain.delete(index);
+  state.silentWrong.delete(index);
 
   if (!value) {
     state.givens.delete(index);
@@ -481,6 +784,11 @@ function handleUserInput(index, value) {
   setSampleActive(null);
   refreshAll();
   setStep(countFilled(state.grid) > 0 ? 3 : state.photo ? 2 : 1);
+  showWrongNumber(index);
+  if (!state.conflicts.has(index)) markSilentWrong(index);
+  if (value) startSessionIfNeeded();
+  if (isWrongValue(index)) bumpSessionError();
+  archiveCompleted();
 }
 
 function undo() {
@@ -502,10 +810,13 @@ function clearBoard() {
   state.givens.clear();
   state.ai.clear();
   state.uncertain.clear();
+  state.silentWrong.clear();
+  state.solution = null;
   state.source = '';
+  resetSession();
   hideHint();
   refreshAll();
-  setStep(state.photo ? 2 : 1);
+  setStep(3);
   setSampleActive(null);
   setTutor({
     mood: 'idle',
@@ -520,6 +831,27 @@ function clearBoard() {
 /* Caricamento griglie                                                 */
 /* ------------------------------------------------------------------ */
 
+function computeReferenceSolution() {
+  const attempts = [state.grid.slice()];
+
+  const withoutUncertain = state.grid.slice();
+  for (const index of state.uncertain) withoutUncertain[index] = 0;
+  attempts.push(withoutUncertain);
+
+  const conflicts = validateGrid(state.grid).conflicts;
+  if (conflicts.size > 0) {
+    const withoutConflicts = state.grid.slice();
+    for (const index of conflicts) withoutConflicts[index] = 0;
+    attempts.push(withoutConflicts);
+  }
+
+  for (const attempt of attempts) {
+    const solution = solveGrid(attempt);
+    if (solution) return solution;
+  }
+  return null;
+}
+
 function applyGrid(gridValues, { source = '', uncertain = [] } = {}) {
   state.grid = parseGrid(gridValues);
   state.givens = new Set();
@@ -530,6 +862,16 @@ function applyGrid(gridValues, { source = '', uncertain = [] } = {}) {
   });
   state.hint = null;
   state.source = source;
+  resetSession({ running: true });
+  state.solution = computeReferenceSolution();
+  state.silentWrong.clear();
+  if (state.solution) {
+    for (const index of state.uncertain) {
+      if (state.grid[index] && state.grid[index] !== state.solution[index]) {
+        state.silentWrong.add(index);
+      }
+    }
+  }
   hideHintDetail();
   refreshAll();
 }
@@ -547,7 +889,7 @@ function loadSample(id) {
     mood: 'happy',
     title: `Esempio ${sample.label.toLowerCase()} caricato`,
     text:
-      'La griglia è pronta. Chiedimi una mossa (anche con aiuto graduale) oppure risolvi tutto il Sudoku.',
+      'La griglia è pronta. Clicca “Suggerisci mossa” più volte: prima ti mostro il riquadro, poi la cella, infine il numero.',
   });
   toast(`Caricato l'esempio ${sample.label.toLowerCase()}.`, 'success', 3000);
 }
@@ -563,11 +905,13 @@ function setSampleActive(id) {
 /* ------------------------------------------------------------------ */
 
 function setStep(step) {
+  els.layout.dataset.step = String(step);
   for (const item of els.steps.querySelectorAll('.step')) {
     const value = Number(item.dataset.step);
     item.classList.toggle('is-active', value === step);
     item.classList.toggle('is-done', value < step);
   }
+  if (step !== 2) stopOcrProgress(false);
 }
 
 function setTutor({ mood = 'idle', title, text }) {
@@ -604,6 +948,145 @@ function toast(message, tone = 'info', duration = 4800) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Numero sbagliato: candidati senza rivelare la soluzione             */
+/* ------------------------------------------------------------------ */
+
+function hideWrongNumber() {
+  state.wrongIndex = null;
+  els.wrongNumber.hidden = true;
+  els.wrongNumberRow.hidden = true;
+  els.wrongNumberChips.replaceChildren();
+}
+
+function showWrongNumber(index) {
+  const value = state.grid[index];
+  if (!value || !state.conflicts.has(index)) return;
+
+  // Si calcola il candidato come se la cella fosse vuota, usando solo le
+  // regole di riga/colonna/blocco: la soluzione non viene consultata.
+  const probe = state.grid.slice();
+  probe[index] = 0;
+  const candidates = candidatesFor(probe, index);
+
+  state.wrongIndex = index;
+  els.wrongNumberCoord.textContent = cellName(index);
+
+  if (candidates.length > 0) {
+    els.wrongNumberText.textContent =
+      `Il numero ${value} crea un conflitto. Ecco i valori ancora ammessi in questa cella ` +
+      'secondo riga, colonna e blocco; non ti indico quale sia quello corretto.';
+    const chips = candidates.map((candidate) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.textContent = String(candidate);
+      chip.setAttribute('aria-label', `Possibile numero ${candidate}`);
+      return chip;
+    });
+    els.wrongNumberChips.replaceChildren(...chips);
+    els.wrongNumberRow.hidden = false;
+  } else {
+    els.wrongNumberText.textContent =
+      `Il numero ${value} crea un conflitto e al momento non resta nessun valore ammesso: ` +
+      'correggi prima le celle segnalate in rosso.';
+    els.wrongNumberRow.hidden = true;
+    els.wrongNumberChips.replaceChildren();
+  }
+
+  els.wrongNumber.hidden = false;
+  renderCell(index);
+  setTutor({
+    mood: 'alert',
+    title: 'Numero da controllare',
+    text: `In ${cellName(index)} c'è un conflitto. Ti mostro i numeri ancora possibili senza rivelarti la soluzione.`,
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Errori senza conflitto: evidenziazione e correzione su richiesta     */
+/* ------------------------------------------------------------------ */
+
+function markSilentWrong(index) {
+  if (!state.solution || !state.grid[index] || state.conflicts.has(index)) return;
+  if (state.grid[index] === state.solution[index]) {
+    state.silentWrong.delete(index);
+    renderCell(index);
+    return;
+  }
+
+  state.silentWrong.add(index);
+  renderCell(index);
+  setTutor({
+    mood: 'alert',
+    title: 'Numero da verificare',
+    text:
+      `Il numero in ${cellName(index)} non è compatibile con lo schema, anche se non crea ` +
+      'conflitti immediati. L’ho evidenziato in giallo: premi “Suggerisci mossa” per correggerlo.',
+  });
+}
+
+function correctSilentWrong() {
+  if (!state.silentWrong.size || !state.solution) return false;
+  const index = state.silentWrong.values().next().value;
+  const correct = state.solution[index];
+  if (!correct || state.grid[index] === correct) {
+    state.silentWrong.delete(index);
+    return false;
+  }
+
+  pushHistory();
+  setCellValue(index, correct, { ai: true });
+  state.silentWrong.delete(index);
+  refreshAll();
+  setStep(3);
+  setTutor({
+    mood: 'happy',
+    title: 'Numero corretto',
+    text:
+      `Ho corretto ${cellName(index)}: il numero inserito non era compatibile con lo schema. ` +
+      'Continuo con il suggerimento.',
+  });
+  toast(`Corretto il numero in ${cellName(index)}.`, 'success', 3400);
+  return true;
+}
+
+function repairUnsolvableGrid() {
+  if (!validateGrid(state.grid).ok) return false;
+
+  const lastSnapshot = state.history[state.history.length - 1];
+  const candidates = [];
+  for (let index = 0; index < CELL_COUNT; index += 1) {
+    if (state.grid[index]) {
+      candidates.push({ index, recent: !lastSnapshot || lastSnapshot.grid[index] !== state.grid[index] });
+    }
+  }
+  candidates.sort((a, b) => Number(b.recent) - Number(a.recent));
+
+  for (const { index } of candidates) {
+    const probe = state.grid.slice();
+    probe[index] = 0;
+    const solution = solveGrid(probe);
+    if (!solution) continue;
+
+    pushHistory();
+    setCellValue(index, solution[index], { ai: true });
+    state.solution = solution;
+    state.silentWrong.clear();
+    refreshAll();
+    setStep(3);
+    setTutor({
+      mood: 'happy',
+      title: 'Numero corretto',
+      text:
+        `Ho corretto ${cellName(index)}: con il numero precedente la griglia non aveva soluzioni. ` +
+        'Premi di nuovo “Suggerisci mossa” per continuare.',
+    });
+    toast(`Corretto il numero in ${cellName(index)}.`, 'success', 3400);
+    return true;
+  }
+  return false;
+}
+
+/* ------------------------------------------------------------------ */
 /* Suggerimenti (tutor)                                                */
 /* ------------------------------------------------------------------ */
 
@@ -616,12 +1099,14 @@ function hideHintDetail() {
 
 function hideHint() {
   state.hint = null;
+  els.hintButtonLabel.textContent = 'Suggerisci mossa';
   hideHintDetail();
 }
 
 function updateHintPanel() {
   const hint = state.hint;
   if (!hint) {
+    els.hintButtonLabel.textContent = 'Suggerisci mossa';
     hideHintDetail();
     return;
   }
@@ -663,11 +1148,20 @@ function updateHintPanel() {
   els.nextLevelButton.hidden = applied || level >= 3;
   els.nextLevelButton.textContent = level === 1 ? 'Mostra la cella' : 'Svela il numero';
   els.speakButton.hidden = !applied;
+
+  if (applied) {
+    els.hintButtonLabel.textContent = 'Nuovo suggerimento';
+  } else if (level === 1) {
+    els.hintButtonLabel.textContent = 'Mostra la cella';
+  } else if (level === 2) {
+    els.hintButtonLabel.textContent = 'Svela il numero';
+  }
 }
 
 function presentHint(level) {
   const hint = state.hint;
   if (!hint) return;
+  bumpSessionHint();
   hint.level = Math.min(3, Math.max(1, level));
 
   if (hint.level >= 3 && !hint.applied) {
@@ -675,7 +1169,7 @@ function presentHint(level) {
     setCellValue(hint.data.index, hint.data.value, { ai: true });
     hint.applied = true;
     refreshAll();
-    setStep(4);
+    setStep(3);
 
     if (isComplete(state.grid)) {
       setTutor({
@@ -708,6 +1202,7 @@ function presentHint(level) {
 
   updateHintPanel();
   renderAll();
+  archiveCompleted();
 }
 
 function advanceHint() {
@@ -727,7 +1222,15 @@ async function generateHint() {
   });
 
   try {
-    const localHint = findHint(state.grid);
+    // Un numero errato senza conflitto viene corretto prima di cercare la mossa.
+    while (correctSilentWrong()) {
+      // Correge tutte le celle gialle, poi procede con il suggerimento.
+    }
+
+    let localHint = findHint(state.grid, state.solution);
+    if (localHint.error && localHint.error.includes('non ha soluzioni')) {
+      if (repairUnsolvableGrid()) localHint = findHint(state.grid, state.solution);
+    }
     if (localHint.error) {
       setTutor({ mood: 'alert', title: 'Non riesco a suggerire', text: localHint.error });
       toast(localHint.error, 'warning', 5200);
@@ -740,8 +1243,8 @@ async function generateHint() {
     // la risposta prima di mostrare il suggerimento (con validazione locale).
     if (engine === 'gemini' && gemini.ready) {
       const remote = await askGeminiMove(localHint);
-      state.hint = { ...remote, level: state.hintLevel, applied: false };
-      presentHint(state.hintLevel);
+      state.hint = { ...remote, level: 1, applied: false };
+      presentHint(1);
       return;
     }
 
@@ -749,13 +1252,13 @@ async function generateHint() {
     // arricchisce la spiegazione in background senza far attendere l'utente.
     state.hint = {
       data: localHint,
-      level: state.hintLevel,
+      level: 1,
       applied: false,
       source: 'local',
       technique: localHint.technique,
       explanation: localHint.explanation,
     };
-    presentHint(state.hintLevel);
+    presentHint(1);
 
     if (engine === 'hybrid' && gemini.ready) {
       void enrichHintWithGemini(localHint, state.grid.slice());
@@ -875,7 +1378,13 @@ async function solveAll() {
     return;
   }
 
-  const solution = solveGrid(state.grid);
+  startSessionIfNeeded();
+  while (correctSilentWrong()) {
+    // Corregge gli errori segnalati in giallo prima di completare la griglia.
+  }
+
+  let solution = solveGrid(state.grid);
+  if (!solution && repairUnsolvableGrid()) solution = solveGrid(state.grid);
   if (!solution) {
     toast(
       'Questa griglia non ha soluzioni. Controlla i numeri inseriti: potrebbero esserci errori non evidenti.',
@@ -897,7 +1406,7 @@ async function solveAll() {
   state.solving = true;
   hideHint();
   refreshControls();
-  setStep(4);
+  setStep(3);
   setTutor({
     mood: 'thinking',
     title: 'Risolvo la griglia…',
@@ -911,7 +1420,8 @@ async function solveAll() {
 
   state.solving = false;
   refreshAll();
-  setStep(4);
+  archiveCompleted();
+  setStep(3);
   const added = emptyCells.length;
   setTutor({
     mood: 'celebrate',
@@ -928,22 +1438,79 @@ async function solveAll() {
 /* ------------------------------------------------------------------ */
 
 function setPhoto(photo) {
-  state.photo = photo;
-  els.photoThumb.src = photo.dataUrl;
-  els.photoName.textContent = photo.name || 'foto-sudoku.jpg';
-  els.photoState.textContent = 'Foto pronta · avvio del riconoscimento…';
-  els.photoPreview.hidden = false;
+  state.photo = {
+    corners: null,
+    cornersEdited: false,
+    croppedDataUrl: null,
+    ...photo,
+  };
+  els.photoReadyName.textContent = photo.name || 'foto-sudoku.jpg';
+  els.photoReady.hidden = false;
   els.dropzone.hidden = true;
-  setStep(2);
+  els.recognizePhoto.hidden = false;
+  els.recognizeThumb.src = state.photo.dataUrl;
+  els.recognizeName.textContent = state.photo.name || 'foto-sudoku.jpg';
+  setStep(1);
   if (els.overlayDialog.open) els.overlayDialog.close();
 }
 
 function clearPhoto() {
   state.photo = null;
-  els.photoThumb.removeAttribute('src');
-  els.photoPreview.hidden = true;
+  els.photoReady.hidden = true;
   els.dropzone.hidden = false;
+  els.recognizePhoto.hidden = true;
+  els.recognizeThumb.removeAttribute('src');
+  hideOcrError();
   if (els.overlayDialog.open) els.overlayDialog.close();
+}
+
+async function openPrepare() {
+  if (!state.photo) {
+    toast('Carica prima una foto dello schema.', 'warning');
+    return;
+  }
+
+  if (!prepareOverlay) {
+    prepareOverlay = new PhotoOverlay(els.prepareCanvas);
+    prepareOverlay.onCornersChange = () => {
+      if (state.photo) state.photo.cornersEdited = true;
+    };
+  }
+
+  if (!els.prepareDialog.open) els.prepareDialog.showModal();
+
+  try {
+    await prepareOverlay.setImage(state.photo.dataUrl);
+    prepareOverlay.setCorners(state.photo.corners ?? DEFAULT_CORNERS);
+    prepareOverlay.setGrid(null, new Set());
+    prepareOverlay.setEditing(true);
+  } catch (error) {
+    els.prepareDialog.close();
+    toast(error?.message ?? 'Impossibile preparare la foto.', 'error');
+  }
+}
+
+async function confirmPrepare() {
+  if (!state.photo || !prepareOverlay) return;
+  if (state.busy || state.ocrRunning) return;
+
+  els.prepareConfirm.disabled = true;
+  els.prepareConfirm.textContent = 'Ritaglio in corso…';
+
+  try {
+    const corners = prepareOverlay.getCorners();
+    state.photo.corners = corners;
+    state.photo.cornersEdited = true;
+    state.photo.croppedDataUrl = await rectifyPhoto(state.photo.dataUrl, corners, 1280);
+    els.prepareDialog.close();
+    els.recognizeState.textContent = 'Foto ritagliata · avvio del riconoscimento';
+    await runOcr();
+  } catch (error) {
+    toast(error?.message ?? 'Ritaglio non riuscito. Riprova.', 'error', 6000);
+  } finally {
+    els.prepareConfirm.disabled = false;
+    els.prepareConfirm.textContent = 'Conferma e riconosci';
+  }
 }
 
 async function handleImageFile(file) {
@@ -955,12 +1522,11 @@ async function handleImageFile(file) {
     setPhoto({
       dataUrl: image.dataUrl,
       name: file.name || 'foto-sudoku.jpg',
-      corners: null,
     });
     hideOcrError();
     setSampleActive(null);
-    toast('Foto caricata. Avvio il riconoscimento con Gemini…', 'info', 3200);
-    await runOcr();
+    toast('Foto caricata. Regola gli angoli, poi conferma.', 'info', 3600);
+    await openPrepare();
   } catch (error) {
     toast(error?.message ?? 'Impossibile leggere l\'immagine.', 'error', 5200);
   }
@@ -993,10 +1559,10 @@ async function capturePhoto() {
   try {
     const dataUrl = camera.capture();
     closeCamera();
-    setPhoto({ dataUrl, name: 'foto-camera.jpg', corners: null });
+    setPhoto({ dataUrl, name: 'foto-camera.jpg' });
     hideOcrError();
     setSampleActive(null);
-    await runOcr();
+    await openPrepare();
   } catch (error) {
     els.cameraError.textContent = error?.message ?? 'Scatto non riuscito. Riprova.';
     els.cameraError.hidden = false;
@@ -1065,7 +1631,8 @@ async function runOcr() {
     const message =
       'Nessuna API key configurata. Inserisci la chiave Gemini nelle impostazioni oppure avvia server.py con il file .env. Nel frattempo puoi caricare un esempio o digitare la griglia a mano.';
     showOcrError('Gemini non è configurato', message);
-    els.photoState.textContent = 'Configura Gemini per il riconoscimento';
+    els.recognizeState.textContent = 'Configura Gemini per il riconoscimento';
+    els.recognizeBadge.textContent = 'API mancante';
     setTutor({
       mood: 'alert',
       title: 'Serve una API key',
@@ -1081,7 +1648,8 @@ async function runOcr() {
   refreshControls();
   els.gridScan.hidden = false;
   els.ocrProgress.hidden = false;
-  els.photoState.textContent = 'Riconoscimento in corso…';
+  els.recognizeBadge.textContent = 'In corso';
+  els.recognizeState.textContent = 'Riconoscimento in corso…';
   startOcrProgress();
   setTutor({
     mood: 'thinking',
@@ -1090,15 +1658,17 @@ async function runOcr() {
   });
 
   try {
-    const result = await gemini.readSudoku(state.photo.dataUrl);
-    if (result.corners) state.photo.corners = result.corners;
+    const imageForOcr = state.photo.croppedDataUrl || state.photo.dataUrl;
+    const result = await gemini.readSudoku(imageForOcr);
+    if (result.corners && !state.photo.cornersEdited) state.photo.corners = result.corners;
 
     const recognized = result.grid.filter(Boolean).length;
     pushHistory();
     applyGrid(result.grid, { source: 'Foto · Gemini', uncertain: result.uncertain });
     setStep(3);
     setSampleActive(null);
-    els.photoState.textContent = 'Riconosciuta da Gemini';
+    els.recognizeBadge.textContent = 'Completato';
+    els.recognizeState.textContent = 'Riconosciuta da Gemini';
     stopOcrProgress(true);
 
     const note = result.notes ? ` Nota del modello: ${result.notes}` : '';
@@ -1119,7 +1689,8 @@ async function runOcr() {
       error instanceof GeminiError
         ? error.message
         : error?.message ?? 'Errore inatteso durante il riconoscimento.';
-    els.photoState.textContent = 'Riconoscimento non riuscito';
+    els.recognizeBadge.textContent = 'Errore';
+    els.recognizeState.textContent = 'Riconoscimento non riuscito';
     stopOcrProgress(false);
     showOcrError('Riconoscimento non riuscito', message);
     setTutor({
@@ -1333,6 +1904,10 @@ async function testApi() {
 function bindEvents() {
   els.settingsButton.addEventListener('click', openSettings);
   els.modePill.addEventListener('click', openSettings);
+  els.historyButton.addEventListener('click', openHistory);
+  els.historyClose.addEventListener('click', () => els.historyDialog.close());
+  els.historyClear.addEventListener('click', clearHistory);
+  els.historyDialog.addEventListener('close', resetHistoryConfirm);
   window.addEventListener('gemini:model-changed', handleModelChange);
 
   /* Dropzone */
@@ -1426,18 +2001,6 @@ function bindEvents() {
   els.clearButton.addEventListener('click', clearBoard);
   els.nextLevelButton.addEventListener('click', advanceHint);
 
-  els.hintLevel.addEventListener('click', (event) => {
-    const button = event.target.closest('button[data-level]');
-    if (!button) return;
-    state.hintLevel = Number(button.dataset.level);
-    for (const item of els.hintLevel.querySelectorAll('button')) {
-      item.classList.toggle('is-active', item === button);
-    }
-    if (state.hint && !state.hint.applied && state.hintLevel > state.hint.level) {
-      presentHint(state.hintLevel);
-    }
-  });
-
   els.speakButton.addEventListener('click', () => {
     if (!state.hint) return;
     if (!speech.supported) {
@@ -1447,14 +2010,30 @@ function bindEvents() {
     speech.speak(state.hint.explanation, true);
   });
 
-  /* Foto */
-  els.reocrButton.addEventListener('click', runOcr);
+  /* Fase 1: foto ed esempi */
+  els.prepareOpenButton.addEventListener('click', openPrepare);
+  els.recognizeButton.addEventListener('click', () => {
+    hideOcrError();
+    setStep(2);
+    runOcr();
+  });
   els.changePhotoButton.addEventListener('click', () => els.fileInput.click());
-  els.overlayButton.addEventListener('click', openOverlay);
-  els.photoThumbButton.addEventListener('click', openOverlay);
+  els.prepareReset.addEventListener('click', () => {
+    if (!prepareOverlay) return;
+    prepareOverlay.resetCorners();
+    if (state.photo) {
+      state.photo.corners = prepareOverlay.getCorners();
+      state.photo.cornersEdited = true;
+    }
+  });
+  els.prepareConfirm.addEventListener('click', confirmPrepare);
+
+  /* Fase 2: riconoscimento */
   els.ocrRetryButton.addEventListener('click', runOcr);
+  els.ocrAdjustButton.addEventListener('click', openPrepare);
   els.ocrManualButton.addEventListener('click', () => {
     hideOcrError();
+    clearPhoto();
     setTutor({
       mood: 'idle',
       title: 'Inserimento manuale',
@@ -1462,6 +2041,24 @@ function bindEvents() {
     });
     setStep(3);
     focusCell(0);
+  });
+  els.ocrBackButton.addEventListener('click', () => {
+    hideOcrError();
+    setStep(1);
+  });
+
+  /* Fase 3: griglia */
+  els.overlayButton.addEventListener('click', openOverlay);
+  els.newGameButton.addEventListener('click', () => {
+    pushHistory();
+    clearPhoto();
+    clearBoard();
+    setStep(1);
+    setTutor({
+      mood: 'idle',
+      title: 'Nuovo schema',
+      text: 'Scegli una foto o un esempio per iniziare.',
+    });
   });
 
   els.samples.addEventListener('click', (event) => {

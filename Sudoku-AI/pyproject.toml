@@ -1,0 +1,9 @@
+[project]
+name = "sudoku-ai-vercel"
+version = "1.0.0"
+description = "Proxy Gemini serverless per AI Sudoku Vision & Tutor"
+requires-python = ">=3.12"
+dependencies = []
+
+# Nessun framework preset e nessun entrypoint globale: Vercel deve servire
+# index.html come statico e trasformare solo i file in api/*.py in Functions.

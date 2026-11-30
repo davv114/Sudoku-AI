@@ -10,11 +10,12 @@
 
 ## 1. Idea e flusso d'uso
 
-L'app digitalizza un Sudoku cartaceo e assiste l'utente nella risoluzione, seguendo i
-quattro passaggi richiesti: **acquisizione** (fotocamera, file, drag & drop o appunti),
-**riconoscimento** con Gemini, **verifica manuale** su griglia HTML e **assistenza**
-con “Suggerisci mossa” oppure “Risolvi Sudoku”. L'interfaccia è in italiano, responsive
-e utilizzabile da tastiera; tre esempi permettono di provare l'app senza foto o chiave.
+L'app digitalizza un Sudoku cartaceo e assiste l'utente nella risoluzione, seguendo un
+flusso in **tre fasi**: **scelta dello schema** (foto da fotocamera/file/drag & drop con
+regolazione e ritaglio prospettico dei quattro angoli, oppure esempio facile/medio/difficile),
+**riconoscimento** con Gemini e **griglia operativa** con “Suggerisci mossa” o
+“Risolvi Sudoku”. L'interfaccia è in italiano, responsive e utilizzabile da tastiera;
+tre esempi permettono di provare l'app senza foto o chiave.
 
 ## 2. Architettura
 
@@ -83,7 +84,18 @@ in base allo stato. Entrambi si attivano dalle impostazioni e rispettano
 **Errori e usabilità.** Timeout con `AbortController` e messaggi italiani per chiave
 assente o non valida, modello inesistente, quota esaurita (429), rete assente, risposta
 bloccata o JSON malformato. Sono inclusi undo multiplo, autosalvataggio, svuotamento,
-toast non invasivi, navigazione da tastiera e incolla di 81 cifre.
+toast non invasivi, navigazione da tastiera e incolla di 81 cifre. Quando l'utente inserisce
+una cifra in conflitto, il controller azzera temporaneamente quella cella e ricalcola
+`candidatesFor`; il pannello del tutor elenca i valori ammessi da riga, colonna e blocco
+senza consultare la soluzione, quindi senza rivelare la risposta esatta.
+
+**Errori silenziosi.** Al caricamento di uno schema viene calcolata e conservata una
+soluzione di riferimento (scartando le celle incerte o in conflitto, se necessario).
+Se l'utente digita una cifra diversa da quella attesa ma legalmente compatibile, la cella
+diventa gialla senza mostrare il valore giusto. Premendo “Suggerisci mossa” il controller
+corregge prima quell'errore; se non esiste una soluzione di riferimento, prova a rimuovere
+una alla volta le cifre modificate dall'utente finché la griglia torna risolubile. Lo stesso
+meccanismo vale per “Risolvi Sudoku”.
 
 ## 4. Verifica e risultati
 

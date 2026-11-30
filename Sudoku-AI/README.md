@@ -30,7 +30,8 @@ oppure, in modalità demo, nel `localStorage` del browser.
 
 - **Tutor vocale** — Web Speech API con voce italiana, velocità calibrata e pulsante “Ascolta”.
 - **Avatar interattivo** — SVG animato con espressioni `idle`, `thinking`, `happy`, `alert`, `celebrate`, sincronizzate con lo stato del gioco.
-- **Hint progressivi a 3 livelli** — 1) evidenzia il blocco, 2) indica la cella e i candidati, 3) rivela il numero con spiegazione.
+- **Hint progressivi a 3 livelli** — cliccando più volte “Suggerisci mossa”: 1) evidenzia il blocco, 2) indica la cella e i candidati, 3) rivela il numero con spiegazione.
+- **Controllo del numero sbagliato** — se inserisci una cifra in conflitto, l'app mostra i valori ancora ammessi in quella cella usando solo riga, colonna e blocco, senza consultare la soluzione. Un errore che non crea conflitti viene evidenziato in giallo e, premendo “Suggerisci mossa”, viene corretto automaticamente.
 - **Solutore ibrido** — il motore locale garantisce che la mossa sia corretta al 100%; Gemini scrive la spiegazione.
 - **Overlay fotografico AR-lite** — i numeri risolti vengono proiettati sulla foto originale con un'**omografia** (Canvas 2D) e angoli trascinabili.
 - **Modalità “Solo Gemini”** — il modello propone la mossa, che viene comunque validata dal solutore locale prima di essere mostrata.
@@ -228,14 +229,20 @@ la chiave dal browser. Per la consegna usa sempre il proxy Python.
 
 ## Come si usa
 
-1. **Acquisisci** — “Fotocamera”, “Scegli file”, trascina un'immagine o incolla con `Ctrl+V`.
-2. **Riconosci** — Gemini restituisce la matrice; le celle incerte sono in ambra.
-3. **Verifica** — digita `1`–`9`, usa le frecce, `Backspace` per cancellare; i conflitti
-   sono evidenziati in rosso e bloccano suggerimento/soluzione finché non li correggi.
-4. **Risolvi** — “Suggerisci mossa” (con livello di aiuto 1–3) oppure “Risolvi Sudoku”.
-   I numeri aggiunti dall'AI sono in viola; “Undo” annulla anche una risoluzione completa.
-5. **Overlay** — apri la miniatura della foto e regola i quattro angoli per proiettare
-   i numeri sulla foto originale.
+1. **Scegli** — “Fotocamera”, “Scegli file”, trascina un'immagine o incolla con `Ctrl+V`;
+   dopo il caricamento trascina i quattro angoli e premi **Conferma e riconosci**.
+   In alternativa carica subito un esempio **Facile / Medio / Difficile**.
+2. **Riconosci** — Gemini legge la foto ritagliata e restituisce la matrice 9×9;
+   le celle incerte sono in ambra.
+3. **Risolvi** — clicca “Suggerisci mossa” una, due o tre volte per vedere prima il
+   riquadro, poi la cella e infine il numero; oppure usa “Risolvi Sudoku”.
+   I numeri aggiunti sono in viola; “Undo” annulla, “Nuovo schema” torna alla fase 1.
+   Se scrivi un numero in conflitto, la cella viene evidenziata e nel pannello del tutor
+   compaiono i possibili valori, senza rivelare quello corretto. Se l'errore non crea
+   conflitti, la cella diventa gialla e il primo “Suggerisci mossa” lo corregge.
+
+Il pulsante “Overlay” nella fase 3 proietta i numeri sulla foto originale e permette
+di rifinire gli angoli.
 
 Scorciatoie: `1`–`9` inseriscono, `0`/`Backspace`/`Delete` cancellano, le frecce
 spostano il cursore; incollando 81 cifre la griglia viene compilata in un colpo.
